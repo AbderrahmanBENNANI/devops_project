@@ -1,36 +1,284 @@
-const API = "/api/v1";
-const $ = s => document.querySelector(s);
-const status = msg => $("#status").textContent = msg;
-const dbPromise = new Promise((resolve,reject)=>{
-  const req=indexedDB.open("cv-studio-local",1);
-  req.onupgradeneeded=()=>req.result.createObjectStore("drafts");
-  req.onsuccess=()=>resolve(req.result); req.onerror=()=>reject(req.error);
-});
-async function localSave(key,value){const db=await dbPromise;return new Promise((res,rej)=>{const tx=db.transaction("drafts","readwrite");tx.objectStore("drafts").put(value,key);tx.oncomplete=res;tx.onerror=()=>rej(tx.error);});}
-async function localLoad(key){const db=await dbPromise;return new Promise((res,rej)=>{const r=db.transaction("drafts").objectStore("drafts").get(key);r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});}
-document.querySelectorAll(".tab").forEach(b=>b.addEventListener("click",()=>{
- document.querySelectorAll(".tab").forEach(x=>x.classList.toggle("active",x===b));
- document.querySelectorAll(".panel").forEach(x=>x.classList.toggle("hidden",x.id!==b.dataset.tab));
-}));
-function addEntry(container,kind){const div=document.createElement("div");div.className="entry";
- div.innerHTML=`<input placeholder="Intitulé" data-field="title"><input placeholder="Organisation / établissement" data-field="organization"><input placeholder="Dates" data-field="dates"><input placeholder="Description" data-field="description">`;
- $(container).append(div);
+const STORAGE_KEY = "cvstudio_local_v1";
+
+const DEFAULT_STATE = {
+  template: "classic",
+  order: ["identity", "summary", "experience", "education", "skills"],
+  identity: {
+    fullName: "",
+    email: "",
+    phone: "",
+    city: "Fès",
+    title: "",
+    photoDataUrl: ""
+  },
+  summary: "",
+  skills: "",
+  experiences: [{ role: "", company: "", period: "", details: "" }],
+  education: [{ degree: "", school: "", period: "" }],
+  letter: { company: "", subject: "", body: "" }
+};
+
+let state = loadState();
+let activeTab = "cv";
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return structuredClone(DEFAULT_STATE);
+    return { ...structuredClone(DEFAULT_STATE), ...JSON.parse(raw) };
+  } catch {
+    return structuredClone(DEFAULT_STATE);
+  }
 }
-$("#addExperience").onclick=()=>addEntry("#experiences","experience");
-$("#addEducation").onclick=()=>addEntry("#education","education");
-function entries(selector){return [...document.querySelectorAll(selector+" .entry")].map(e=>Object.fromEntries([...e.querySelectorAll("input")].map(i=>[i.dataset.field,i.value])));}
-function cvData(){const f=new FormData($("#cvForm"));return {full_name:f.get("full_name"),email:f.get("email"),phone:f.get("phone"),city:f.get("city"),title:f.get("title"),summary:f.get("summary"),skills:f.get("skills").split(",").map(x=>x.trim()).filter(Boolean),experience:entries("#experiences"),education:entries("#education")};}
-function letterData(){const f=new FormData($("#letterForm"));return {full_name:f.get("full_name"),recipient:f.get("recipient"),company:f.get("company"),role:f.get("role"),paragraphs:f.get("paragraphs").split("\\n").map(x=>x.trim()).filter(Boolean)};}
-async function restore(key,form,transform){const d=await localLoad(key);if(!d)return;Object.entries(d).forEach(([k,v])=>{const el=form.elements[k];if(el && typeof v==="string")el.value=v;});}
-$("#saveCv").onclick=async()=>{await localSave("cv",cvData());status("CV enregistré localement sur cet appareil.");};
-$("#saveLetter").onclick=async()=>{await localSave("letter",letterData());status("Lettre enregistrée localement sur cet appareil.");};
-async function pdf(endpoint,data,filename){status("Génération du document…");try{
- const r=await fetch(`${API}${endpoint}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
- if(!r.ok){const e=await r.json().catch(()=>({}));throw new Error(e.error||"Erreur API");}
- const blob=await r.blob();const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=filename;a.click();URL.revokeObjectURL(url);status("PDF généré. Le fichier a été téléchargé.");
- }catch(e){status(`Impossible de générer le PDF : ${e.message}`);}}
-$("#cvForm").onsubmit=e=>{e.preventDefault();pdf("/documents/cv/pdf",cvData(),"mon-cv.pdf");};
-$("#letterForm").onsubmit=e=>{e.preventDefault();pdf("/documents/letter/pdf",letterData(),"lettre-motivation.pdf");};
-fetch("/health").then(r=>r.ok?$("#connection").textContent="API connectée":Promise.reject()).catch(()=>$("#connection").textContent="API indisponible");
-restore("cv",$("#cvForm"));restore("letter",$("#letterForm"));
-if("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(()=>{});
+
+function saveState(message = "Enregistré sur cet appareil.") {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  setFeedback(message);
+}
+
+function setFeedback(msg) {
+  const el = document.getElementById("feedbackMsg");
+  if (el) el.textContent = msg;
+}
+
+function moveSection(key, delta) {
+  const i = state.order.indexOf(key);
+  const j = i + delta;
+  if (i < 0 || j < 0 || j >= state.order.length) return;
+  [state.order[i], state.order[j]] = [state.order[j], state.order[i]];
+  renderEditor();
+  renderPreview();
+}
+
+function renderEditor() {
+  const container = document.getElementById("sectionsContainer");
+  container.innerHTML = "";
+
+  const labels = {
+    identity: "Informations personnelles & photo",
+    summary: "Profil professionnel",
+    experience: "Expériences",
+    education: "Formation",
+    skills: "Compétences"
+  };
+
+  state.order.forEach((key, idx) => {
+    const card = document.createElement("div");
+    card.className = "section-card";
+
+    const head = document.createElement("div");
+    head.className = "section-head";
+    head.innerHTML = `
+      <h2>${labels[key]}</h2>
+      <div class="order-btns">
+        <button type="button" data-move="${key}:-1" ${idx === 0 ? "disabled" : ""}>↑</button>
+        <button type="button" data-move="${key}:1" ${idx === state.order.length - 1 ? "disabled" : ""}>↓</button>
+      </div>
+    `;
+    card.appendChild(head);
+
+    if (key === "identity") {
+      card.innerHTML += `
+        <div class="grid-2">
+          <label class="field"><span>Nom complet</span><input data-id="fullName" value="${escapeAttr(state.identity.fullName)}"></label>
+          <label class="field"><span>Email</span><input data-id="email" value="${escapeAttr(state.identity.email)}"></label>
+          <label class="field"><span>Téléphone</span><input data-id="phone" value="${escapeAttr(state.identity.phone)}"></label>
+          <label class="field"><span>Ville</span><input data-id="city" value="${escapeAttr(state.identity.city)}"></label>
+        </div>
+        <label class="field"><span>Intitulé professionnel</span><input data-id="title" value="${escapeAttr(state.identity.title)}"></label>
+        <label class="field"><span>Photo de profil (locale)</span><input id="photoInput" type="file" accept="image/*"></label>
+      `;
+    } else if (key === "summary") {
+      card.innerHTML += `<textarea id="summaryInput" rows="3" placeholder="Résumé de votre parcours...">${escapeHtml(state.summary)}</textarea>`;
+    } else if (key === "skills") {
+      card.innerHTML += `<input id="skillsInput" placeholder="DevOps, Docker, Python, Qualité..." value="${escapeAttr(state.skills)}">`;
+    } else if (key === "experience") {
+      state.experiences.forEach((exp, i) => {
+        card.innerHTML += `
+          <div class="grid-2">
+            <input data-exp="${i}:role" placeholder="Poste" value="${escapeAttr(exp.role)}">
+            <input data-exp="${i}:company" placeholder="Entreprise" value="${escapeAttr(exp.company)}">
+          </div>
+          <input data-exp="${i}:period" placeholder="Période" value="${escapeAttr(exp.period)}" style="margin-top:6px">
+          <textarea data-exp="${i}:details" rows="2" placeholder="Réalisations..." style="margin-top:6px">${escapeHtml(exp.details)}</textarea>
+        `;
+      });
+      card.innerHTML += `<button type="button" id="addExpBtn" class="btn secondary" style="margin-top:8px">+ Ajouter une expérience</button>`;
+    } else if (key === "education") {
+      state.education.forEach((edu, i) => {
+        card.innerHTML += `
+          <div class="grid-2">
+            <input data-edu="${i}:degree" placeholder="Diplôme" value="${escapeAttr(edu.degree)}">
+            <input data-edu="${i}:school" placeholder="Établissement" value="${escapeAttr(edu.school)}">
+          </div>
+          <input data-edu="${i}:period" placeholder="Année / Période" value="${escapeAttr(edu.period)}" style="margin-top:6px">
+        `;
+      });
+      card.innerHTML += `<button type="button" id="addEduBtn" class="btn secondary" style="margin-top:8px">+ Ajouter une formation</button>`;
+    }
+
+    container.appendChild(card);
+  });
+
+  bindEditorEvents();
+}
+
+function bindEditorEvents() {
+  document.querySelectorAll("[data-move]").forEach((btn) => {
+    btn.onclick = () => {
+      const [key, delta] = btn.dataset.move.split(":");
+      moveSection(key, Number(delta));
+    };
+  });
+
+  document.querySelectorAll("[data-id]").forEach((inp) => {
+    inp.oninput = () => { state.identity[inp.dataset.id] = inp.value; renderPreview(); };
+  });
+
+  const photoInput = document.getElementById("photoInput");
+  if (photoInput) {
+    photoInput.onchange = (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => { state.identity.photoDataUrl = String(reader.result || ""); renderPreview(); };
+      reader.readAsDataURL(file);
+    };
+  }
+
+  const summaryInput = document.getElementById("summaryInput");
+  if (summaryInput) summaryInput.oninput = (e) => { state.summary = e.target.value; renderPreview(); };
+
+  const skillsInput = document.getElementById("skillsInput");
+  if (skillsInput) skillsInput.oninput = (e) => { state.skills = e.target.value; renderPreview(); };
+
+  document.querySelectorAll("[data-exp]").forEach((el) => {
+    el.oninput = () => {
+      const [i, field] = el.dataset.exp.split(":");
+      state.experiences[Number(i)][field] = el.value;
+      renderPreview();
+    };
+  });
+
+  document.querySelectorAll("[data-edu]").forEach((el) => {
+    el.oninput = () => {
+      const [i, field] = el.dataset.edu.split(":");
+      state.education[Number(i)][field] = el.value;
+      renderPreview();
+    };
+  });
+
+  const addExpBtn = document.getElementById("addExpBtn");
+  if (addExpBtn) addExpBtn.onclick = () => { state.experiences.push({ role: "", company: "", period: "", details: "" }); renderEditor(); renderPreview(); };
+
+  const addEduBtn = document.getElementById("addEduBtn");
+  if (addEduBtn) addEduBtn.onclick = () => { state.education.push({ degree: "", school: "", period: "" }); renderEditor(); renderPreview(); };
+}
+
+function renderPreview() {
+  const preview = document.getElementById("livePreview");
+  preview.className = `cv-sheet template-${state.template}`;
+
+  if (activeTab === "letter") {
+    preview.innerHTML = `
+      <h2>${escapeHtml(state.letter.subject || "Objet de la lettre")}</h2>
+      <p><strong>Destinataire :</strong> ${escapeHtml(state.letter.company || "—")}</p>
+      <div class="cv-block"><p style="white-space:pre-line">${escapeHtml(state.letter.body || "Rédigez votre lettre à gauche...")}</p></div>
+    `;
+    return;
+  }
+
+  const avatarHtml = state.identity.photoDataUrl
+    ? `<img class="cv-avatar" src="${state.identity.photoDataUrl}" alt="Photo de profil">`
+    : "";
+
+  const headerHtml = `
+    <div class="cv-header">
+      ${avatarHtml}
+      <div>
+        <h1 style="margin:0">${escapeHtml(state.identity.fullName || "Prénom Nom")}</h1>
+        <div>${escapeHtml(state.identity.title || "Intitulé professionnel")}</div>
+        <small>${escapeHtml([state.identity.email, state.identity.phone, state.identity.city].filter(Boolean).join(" • "))}</small>
+      </div>
+    </div>
+  `;
+
+  const blocks = state.order.map((key) => {
+    if (key === "summary" && state.summary) {
+      return `<div class="cv-block"><h3>Profil</h3><p>${escapeHtml(state.summary)}</p></div>`;
+    }
+    if (key === "skills" && state.skills) {
+      return `<div class="cv-block"><h3>Compétences</h3><p>${escapeHtml(state.skills)}</p></div>`;
+    }
+    if (key === "experience") {
+      const items = state.experiences.filter((x) => x.role || x.company || x.details);
+      if (!items.length) return "";
+      return `<div class="cv-block"><h3>Expériences</h3>${items.map((x) => `<p><strong>${escapeHtml(x.role)}</strong> — ${escapeHtml(x.company)} (${escapeHtml(x.period)})<br>${escapeHtml(x.details)}</p>`).join("")}</div>`;
+    }
+    if (key === "education") {
+      const items = state.education.filter((x) => x.degree || x.school);
+      if (!items.length) return "";
+      return `<div class="cv-block"><h3>Formation</h3>${items.map((x) => `<p><strong>${escapeHtml(x.degree)}</strong> — ${escapeHtml(x.school)} (${escapeHtml(x.period)})</p>`).join("")}</div>`;
+    }
+    return "";
+  }).join("");
+
+  preview.innerHTML = headerHtml + blocks;
+}
+
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function escapeAttr(s) { return escapeHtml(s); }
+
+document.getElementById("templateSelect").onchange = (e) => { state.template = e.target.value; renderPreview(); };
+document.getElementById("saveLocalBtn").onclick = () => saveState();
+document.getElementById("printBtn").onclick = () => window.print();
+
+document.querySelectorAll(".tab").forEach((btn) => {
+  btn.onclick = () => {
+    activeTab = btn.dataset.tab;
+    document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t === btn));
+    document.getElementById("cvEditor").classList.toggle("hidden", activeTab !== "cv");
+    document.getElementById("letterEditor").classList.toggle("hidden", activeTab !== "letter");
+    renderPreview();
+  };
+});
+
+document.getElementById("letterCompany").value = state.letter.company;
+document.getElementById("letterSubject").value = state.letter.subject;
+document.getElementById("letterBody").value = state.letter.body;
+["letterCompany", "letterSubject", "letterBody"].forEach((id) => {
+  document.getElementById(id).oninput = (e) => {
+    const key = id.replace("letter", "").toLowerCase();
+    state.letter[key] = e.target.value;
+    renderPreview();
+  };
+});
+document.getElementById("saveLetterBtn").onclick = () => saveState("Lettre enregistrée sur cet appareil.");
+
+document.getElementById("generatePdfBtn").onclick = async () => {
+  saveState("Envoi vers l'API d'export...");
+  try {
+    const res = await fetch("/api/export/pdf", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(state)
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "cv-studio.pdf";
+    a.click();
+    URL.revokeObjectURL(url);
+    setFeedback("PDF généré.");
+  } catch (err) {
+    setFeedback(`Export API indisponible (${err.message}). Utilisez Imprimer / Aperçu pour un PDF local.`);
+  }
+};
+
+document.getElementById("templateSelect").value = state.template;
+renderEditor();
+renderPreview();
