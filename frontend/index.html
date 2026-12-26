@@ -36,8 +36,13 @@
         <div id="sectionsContainer"></div>
 
         <div class="actions-bar">
+           <button type="button" id="exportJsonBtn" class="btn ghost">Exporter JSON</button>
+          <label class="btn ghost" for="importJsonInput">Importer JSON</label>
+          <input id="importJsonInput" type="file" accept="application/json" class="hidden" />
+          <button type="button" id="resetLocalBtn" class="btn ghost">Réinitialiser</button>
           <button type="button" id="saveLocalBtn" class="btn secondary">Enregistrer sur cet appareil</button>
           <button type="button" id="generatePdfBtn" class="btn primary">Générer mon PDF</button>
+         
         </div>
       </div>
 

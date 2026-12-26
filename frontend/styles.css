@@ -128,3 +128,47 @@ input, textarea, select {
 .template-modern .cv-header { background: #0f2933; color: #fff; padding: 16px; border-radius: 8px; border: none; }
 .template-compact { padding: 14px; font-size: 0.88rem; }
 .template-compact .cv-block { margin-top: 8px; }
+@media print {
+  .topbar, .editor-panel, .preview-header, .actions-bar, .order-btns, .feedback {
+    display: none !important;
+  }
+  body, .studio-grid, .preview-panel {
+    background: #fff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: none !important;
+    display: block !important;
+  }
+  .cv-sheet {
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    min-height: auto !important;
+  }
+}
+.letter-sheet { line-height: 1.55; }
+.letter-meta { display: flex; justify-content: space-between; gap: 16px; margin-bottom: 18px; font-size: 0.92rem; }
+.letter-subject { margin: 16px 0; font-weight: 700; color: var(--accent); }
+.letter-body { white-space: pre-line; margin: 14px 0 24px; }
+.letter-sign { margin-top: 24px; }
+
+@media print {
+  .topbar, .editor-panel, .preview-header, .actions-bar, .order-btns, .feedback {
+    display: none !important;
+  }
+  body, .studio-grid, .preview-panel {
+    background: #fff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: none !important;
+    display: block !important;
+  }
+  .cv-sheet {
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    min-height: auto !important;
+  }
+}

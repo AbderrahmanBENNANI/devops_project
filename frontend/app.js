@@ -25,15 +25,27 @@ function loadState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return structuredClone(DEFAULT_STATE);
-    return { ...structuredClone(DEFAULT_STATE), ...JSON.parse(raw) };
+    const parsed = JSON.parse(raw);
+    return {
+      ...structuredClone(DEFAULT_STATE),
+      ...parsed,
+      identity: { ...DEFAULT_STATE.identity, ...(parsed.identity || {}) },
+      letter: { ...DEFAULT_STATE.letter, ...(parsed.letter || {}) },
+      order: Array.isArray(parsed.order) && parsed.order.length ? parsed.order : [...DEFAULT_STATE.order],
+      experiences: Array.isArray(parsed.experiences) && parsed.experiences.length ? parsed.experiences : structuredClone(DEFAULT_STATE.experiences),
+      education: Array.isArray(parsed.education) && parsed.education.length ? parsed.education : structuredClone(DEFAULT_STATE.education)
+    };
   } catch {
     return structuredClone(DEFAULT_STATE);
   }
 }
 
-function saveState(message = "Enregistré sur cet appareil.") {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  setFeedback(message);
+function saveState(message = "Enregistré") {
+  const serialized = JSON.stringify(state);
+  localStorage.setItem(STORAGE_KEY, serialized);
+  const time = new Date().toLocaleTimeString("fr-FR");
+  const kb = (new Blob([serialized]).size / 1024).toFixed(1);
+  setFeedback(`${message} — localStorage[${STORAGE_KEY}] (${kb} Ko) à ${time}.`);
 }
 
 function setFeedback(msg) {
@@ -180,12 +192,26 @@ function renderPreview() {
   preview.className = `cv-sheet template-${state.template}`;
 
   if (activeTab === "letter") {
-    preview.innerHTML = `
-      <h2>${escapeHtml(state.letter.subject || "Objet de la lettre")}</h2>
-      <p><strong>Destinataire :</strong> ${escapeHtml(state.letter.company || "—")}</p>
-      <div class="cv-block"><p style="white-space:pre-line">${escapeHtml(state.letter.body || "Rédigez votre lettre à gauche...")}</p></div>
-    `;
-    return;
+  const today = new Date().toLocaleDateString("fr-FR");
+  preview.innerHTML = `
+    <div class="letter-sheet">
+      <div class="letter-meta">
+        <div>
+          <strong>${escapeHtml(state.identity.fullName || "Prénom Nom")}</strong><br>
+          ${escapeHtml(state.identity.city || "")}<br>
+          ${escapeHtml([state.identity.email, state.identity.phone].filter(Boolean).join(" • "))}
+        </div>
+        <div style="text-align:right">
+          À : <strong>${escapeHtml(state.letter.company || "Destinataire")}</strong><br>
+          Le ${escapeHtml(today)}
+        </div>
+      </div>
+      <div class="letter-subject">Objet : ${escapeHtml(state.letter.subject || "Candidature")}</div>
+      <div class="letter-body">${escapeHtml(state.letter.body || "Rédigez votre lettre à gauche...")}</div>
+      <div class="letter-sign">${escapeHtml(state.identity.fullName || "Signature")}</div>
+    </div>
+  `;
+  return;
   }
 
   const avatarHtml = state.identity.photoDataUrl
@@ -257,26 +283,41 @@ document.getElementById("letterBody").value = state.letter.body;
 });
 document.getElementById("saveLetterBtn").onclick = () => saveState("Lettre enregistrée sur cet appareil.");
 
-document.getElementById("generatePdfBtn").onclick = async () => {
-  saveState("Envoi vers l'API d'export...");
-  try {
-    const res = await fetch("/api/export/pdf", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(state)
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "cv-studio.pdf";
-    a.click();
-    URL.revokeObjectURL(url);
-    setFeedback("PDF généré.");
-  } catch (err) {
-    setFeedback(`Export API indisponible (${err.message}). Utilisez Imprimer / Aperçu pour un PDF local.`);
-  }
+document.getElementById("exportJsonBtn").onclick = () => {
+  const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "cvstudio-backup.json";
+  a.click();
+  URL.revokeObjectURL(url);
+  setFeedback("Export JSON téléchargé (cvstudio-backup.json).");
+};
+
+document.getElementById("importJsonInput").onchange = (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const parsed = JSON.parse(String(reader.result || "{}"));
+      state = { ...structuredClone(DEFAULT_STATE), ...parsed };
+      saveState("Import JSON réussi");
+      renderEditor();
+      renderPreview();
+    } catch {
+      setFeedback("Fichier JSON invalide.");
+    }
+  };
+  reader.readAsText(file);
+};
+
+document.getElementById("resetLocalBtn").onclick = () => {
+  localStorage.removeItem(STORAGE_KEY);
+  state = structuredClone(DEFAULT_STATE);
+  renderEditor();
+  renderPreview();
+  setFeedback(`Données locales supprimées (${STORAGE_KEY}).`);
 };
 
 document.getElementById("templateSelect").value = state.template;
